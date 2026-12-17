@@ -1,0 +1,26 @@
+# The installation requires pip>=23.0. If not, it will fail in rather
+# cryptic ways (depending exactly what options are used).
+#
+
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polygonizewithattributes"
+dynamic = ["version"]
+authors = [
+    {name = "Neil Flood"}
+]
+description = "Polygonize raster file, copying raster attributes to vector attributes"
+readme = "README.md"
+license = "MIT"
+
+[project.scripts]
+polygonizewithattributes = "polygonizewithattributes:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "polygonizewithattributes.__version__"}
+
+[project.urls]
+Repository = "https://github.com/ubarsc/polygonizewithattributes.git"
