@@ -12,6 +12,9 @@ from osgeo import gdal
 from osgeo import ogr
 
 
+__version__ = '0.9.0'
+
+
 gdal.UseExceptions()
 
 
@@ -23,7 +26,7 @@ def getCmdargs():
         Use GDAL's polygonize, and copy raster attributes to vector""")
     p.add_argument("-r", "--raster", help="Name of input raster file")
     p.add_argument("-v", "--vector", help="Name of output vector file")
-    p.add_argument("-f", "--format", default="ESRI Shapefile",
+    p.add_argument("-f", "--format", default="GPKG",
         help="Name of output vector format (i.e. OGR driver) (default='%(default)s')")
     p.add_argument("-b", "--band", default=1, type=int,
         help="Band number (starting at 1) of raster band to vectorise (default=%(default)s)")
@@ -53,13 +56,13 @@ def getCmdargs():
     return args
 
 
-def mainRoutine():
+def main():
     """
     Main routine
     """
     cmdargs = getCmdargs()
 
-    (colHeadings, rowList) = readRAT(cmdargs.raster, layerNum=cmdargs.band)
+    (colHeadings, colUsage, rowList) = readRAT(cmdargs.raster, layerNum=cmdargs.band)
 
     # Select particular attributes if required.
     if cmdargs.select:
@@ -77,12 +80,12 @@ def mainRoutine():
             print(msg)
 
     srs = getSpatialRef(cmdargs.raster)
-    (outDs, lyr) = openLayer(cmdargs, colHeadings, cmdargs.colwidths, rowList, srs)
+    (outDs, lyr) = openLayer(cmdargs, colHeadings, colUsage, cmdargs.colwidths, rowList, srs)
     polygonise(cmdargs, lyr)
-    copyAttributes(cmdargs, outDs, lyr, colHeadings, rowList)
+    copyAttributes(cmdargs, outDs, lyr, colHeadings, colUsage, rowList)
 
 
-def openLayer(cmdargs, colHeadings, colWidths, rowList, srs):
+def openLayer(cmdargs, colHeadings, colUsage, colWidths, rowList, srs):
     """
     Create a new layer for the output, with all the attributes from the
     raster attribute table.
@@ -105,51 +108,52 @@ def openLayer(cmdargs, colHeadings, colWidths, rowList, srs):
 
     numFields = len(colHeadings)
     for i in range(numFields):
-        fieldName = colHeadings[i]
-        dtype = type(rowList[0][i])
-        if dtype == int:
-            fieldType = ogr.OFTInteger
-        elif dtype == float:
-            fieldType = ogr.OFTReal
-        elif dtype == str:
-            fieldType = ogr.OFTString
-        else:
-            fieldType = None
+        if colUsage[i] == gdal.GFU_Generic:
+            fieldName = colHeadings[i]
+            dtype = type(rowList[0][i])
+            if dtype == int:
+                fieldType = ogr.OFTInteger
+            elif dtype == float:
+                fieldType = ogr.OFTReal
+            elif dtype == str:
+                fieldType = ogr.OFTString
+            else:
+                fieldType = None
 
-        # Grab the entire column
-        column = [rowList[j][i] for j in range(len(rowList))]
+            # Grab the entire column
+            column = [rowList[j][i] for j in range(len(rowList))]
 
-        fieldDef = ogr.FieldDefn(fieldName, fieldType)
-        # Work out the width if not supplied
-        if colWidths:
-            width = colWidths[i]
-        else:
-            if fieldType == ogr.OFTString:
-                width = max([len(v) for v in column])
-            elif fieldType == ogr.OFTInteger:
-                maxVal = max(column)
-                width = int(math.ceil(math.log10(maxVal)) + 1)
-            elif fieldType == ogr.OFTReal:
+            fieldDef = ogr.FieldDefn(fieldName, fieldType)
+            # Work out the width if not supplied
+            if colWidths:
+                width = colWidths[i]
+            else:
+                if fieldType == ogr.OFTString:
+                    width = max([len(v) for v in column])
+                elif fieldType == ogr.OFTInteger:
+                    maxVal = max(column)
+                    width = int(math.ceil(math.log10(maxVal)) + 1)
+                elif fieldType == ogr.OFTReal:
+                    maxVal = max(column)
+                    width = 10
+                    if maxVal == 0:
+                        maxVal = 1
+                    integerWidth = int(math.ceil(math.log10(maxVal)) + 1)
+                    width = max(width, integerWidth)
+            fieldDef.SetWidth(width)
+
+            # Set the precision
+            if fieldType == ogr.OFTReal:
                 maxVal = max(column)
                 width = 10
                 if maxVal == 0:
                     maxVal = 1
                 integerWidth = int(math.ceil(math.log10(maxVal)) + 1)
                 width = max(width, integerWidth)
-        fieldDef.SetWidth(width)
+                precision = max((width - integerWidth - 1), 0)
+                fieldDef.SetPrecision(precision)
 
-        # Set the precision
-        if fieldType == ogr.OFTReal:
-            maxVal = max(column)
-            width = 10
-            if maxVal == 0:
-                maxVal = 1
-            integerWidth = int(math.ceil(math.log10(maxVal)) + 1)
-            width = max(width, integerWidth)
-            precision = max((width - integerWidth - 1), 0)
-            fieldDef.SetPrecision(precision)
-
-        lyr.CreateField(fieldDef)
+            lyr.CreateField(fieldDef)
 
     return (outDs, lyr)
 
@@ -170,7 +174,7 @@ def polygonise(cmdargs, lyr):
     gdal.Polygonize(band, maskband, lyr, fidColumn, options=options)
 
 
-def copyAttributes(cmdargs, outDs, lyr, colHeadings, rowList):
+def copyAttributes(cmdargs, outDs, lyr, colHeadings, colUsage, rowList):
     """
     Copy over the attributes from the raster
     """
@@ -191,7 +195,8 @@ def copyAttributes(cmdargs, outDs, lyr, colHeadings, rowList):
         fid = feat.GetField(cmdargs.fidcol)
         row = attrDict[fid]
         for i in range(numAttr):
-            feat.SetField(colHeadings[i], row[i])
+            if colUsage[i] == gdal.GFU_Generic:
+                feat.SetField(colHeadings[i], row[i])
         lyr.SetFeature(feat)
 
         feat = lyr.GetNextFeature()
@@ -227,10 +232,12 @@ def readRAT(infile, layerNum=1):
 
     colHeadings = []
     colType = []
+    colUsage = []
     for j in range(numCols):
         heading = attrTbl.GetNameOfCol(j)
         colHeadings.append(heading)
         colType.append(attrTbl.GetTypeOfCol(j))
+        colUsage.append(attrTbl.GetUsageOfCol(j))
 
     rowList = []
     numRows = attrTbl.GetRowCount()
@@ -245,8 +252,8 @@ def readRAT(infile, layerNum=1):
                 val = attrTbl.GetValueAsString(i, j)
             row.append(val)
         rowList.append(row)
-    return (colHeadings, rowList)
+    return (colHeadings, colUsage, rowList)
 
 
 if __name__ == "__main__":
-    mainRoutine()
+    main()
